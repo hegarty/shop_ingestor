@@ -24,7 +24,7 @@ type fakeStore struct {
 	upserted []event.OrderAttributes
 }
 
-func (f *fakeStore) UpsertOrder(_ context.Context, _ string, attrs event.OrderAttributes, _ string) error {
+func (f *fakeStore) UpsertOrder(_ context.Context, _ string, attrs event.OrderAttributes, _ Detail, _ string) error {
 	f.upserted = append(f.upserted, attrs)
 	return nil
 }

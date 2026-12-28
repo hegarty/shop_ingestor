@@ -97,7 +97,13 @@ func main() {
 			failed++
 			continue
 		}
-		if err := orderStore.UpsertOrder(ctx, tenantID, attrs, "reconciliation"); err != nil {
+		detail, err := normalize.LineDetail(o)
+		if err != nil {
+			logger.Error("reconciliation: line detail failed", slog.String("order_id", o.ID), slog.Any("error", err))
+			failed++
+			continue
+		}
+		if err := orderStore.UpsertOrder(ctx, tenantID, attrs, detail, "reconciliation"); err != nil {
 			logger.Error("reconciliation: upsert failed", slog.String("order_id", o.ID), slog.Any("error", err))
 			failed++
 			continue

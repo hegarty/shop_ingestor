@@ -24,3 +24,6 @@ for running Postgres/Redpanda locally and the full environment variable list.
   `Publisher`/`Archiver`/`IdempotencyChecker` — no real DB, S3, or Redpanda needed.
 - `internal/shopify`'s client tests run against an `httptest.Server`, never the real
   Shopify API.
+- `internal/store` tests run every migration against a throwaway embedded Postgres
+  (`fergusstrange/embedded-postgres`; the binary downloads on first use) and use the DB
+  directly. They check the SQL, the constraints and each new migration's rollback.
