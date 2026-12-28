@@ -23,6 +23,34 @@ event model, and database model.
 - **`internal/archive`** — S3 raw-payload archival.
 - **`internal/secrets`** — Secrets Manager credential resolution.
 
+## Per-line sales and attribution
+
+Every order upsert writes, in one transaction:
+- **The order**, plus its **last-visit attribution** from Shopify's
+  `customerJourneySummary.lastVisit`: source, tactic, UTM tags, referrer host and landing
+  path. Query strings are never stored. It also records a channel: `paid_search`,
+  `paid_social`, `paid_other`, `organic_search`, `organic_social`, `email`, `referral`,
+  `direct` or `unknown`. The rules are in `normalize.Attribute`; their version is
+  stored in `attribution_version`. Shopify fills the journey in asynchronously, and
+  `journey_ready` is false until it has. Reconciliation re-fetches the order, which
+  completes it.
+- **Its lines**, replacing any already stored for that order. Each line records:
+  - the variant, product and SKU sold;
+  - units ordered and units kept (`current_quantity`, which excludes refunded and
+    removed units);
+  - the unit price;
+  - every discount allocated to the line, order-level discounts included;
+  - net sales (after all discounts, before tax).
+
+  Consumers such as shop_product_portfolio read these tables for per-item sales.
+
+Shopify only exposes this data to apps granted `read_orders` and protected customer
+data access. Without `read_all_orders`, history is limited to the last 60 days.
+
+**Query cost:** order pages are `OrdersPageSize` orders with `LinesPageSize` lines
+each, which keeps every query under Shopify's 1,000-point cost limit. Longer orders
+are completed with follow-up queries.
+
 ## Why webhooks re-fetch via GraphQL instead of parsing the webhook body
 
 Shopify webhook payloads are REST-shaped; the reconciliation path (and this repo's

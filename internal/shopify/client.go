@@ -13,8 +13,10 @@ import (
 // AdminAPIVersion pins the Shopify Admin API version this client targets.
 // Bump deliberately, not automatically — Shopify's versioned API means an
 // old pin keeps working (for a supported window) rather than breaking
-// silently on Shopify's release cadence.
-const AdminAPIVersion = "2025-10"
+// silently on Shopify's release cadence. 2026-10: the line fields used
+// for per-item sales (priceAfterAllDiscountsBeforeTaxesSet) and the same
+// version shop_product_portfolio reads the catalog with.
+const AdminAPIVersion = "2026-10"
 
 // Client queries Shopify's Admin GraphQL API for reconciliation — the
 // authoritative source used to repair missed webhooks, catch up after
@@ -56,46 +58,82 @@ type graphQLResponse struct {
 	} `json:"errors"`
 }
 
+// Query cost. Shopify rejects a query whose requested cost exceeds 1,000
+// points, and a connection costs `first` × its node's cost. A line costs
+// roughly ten points (variant, product, four money bags, its discount
+// allocations), so a page of OrdersPageSize orders with LinesPageSize lines
+// each stays well under the limit. An order with more lines than that is
+// completed with orderLinesQuery, LinesPageSize lines at a time.
+const (
+	OrdersPageSize = 5
+	LinesPageSize  = 20
+)
+
+// lineFields is the line item selection every query uses.
+const lineFields = `
+          id
+          title
+          quantity
+          currentQuantity
+          sku
+          variantTitle
+          variant { id }
+          product { id }
+          originalUnitPriceSet { shopMoney { amount currencyCode } }
+          originalTotalSet { shopMoney { amount currencyCode } }
+          discountedTotalSet { shopMoney { amount currencyCode } }
+          priceAfterAllDiscountsBeforeTaxesSet { shopMoney { amount currencyCode } }
+          discountAllocations { allocatedAmountSet { shopMoney { amount currencyCode } } }`
+
+// orderFields is the order selection every query uses (with the first
+// page of lines).
+const orderFields = `
+    id
+    name
+    createdAt
+    updatedAt
+    processedAt
+    tags
+    displayFinancialStatus
+    displayFulfillmentStatus
+    currentShippingPriceSet { shopMoney { amount currencyCode } }
+    currentTotalTaxSet { shopMoney { amount currencyCode } }
+    currentTotalPriceSet { shopMoney { amount currencyCode } }
+    totalRefundedSet { shopMoney { amount currencyCode } }
+    totalRefundedShippingSet { shopMoney { amount currencyCode } }
+    cartDiscountAmountSet { shopMoney { amount currencyCode } }
+    customerJourneySummary {
+      ready
+      lastVisit {
+        source
+        sourceType
+        occurredAt
+        referrerUrl
+        landingPage
+        utmParameters { source medium campaign content term }
+      }
+    }
+    lineItems(first: ` + "%d" + `) {
+      edges { node {` + lineFields + `
+      } }
+      pageInfo { hasNextPage endCursor }
+    }`
+
 // ordersQuery fetches orders updated since a given time, one page at a
 // time. `query: "updated_at:>..."` and cursor-based pagination match
 // Shopify's documented pattern
 // (https://shopify.dev/docs/api/admin-graphql/latest/queries/orders).
-const ordersQuery = `
+var ordersQuery = fmt.Sprintf(`
 query ReconcileOrders($cursor: String, $filter: String!) {
-  orders(first: 50, after: $cursor, query: $filter, sortKey: UPDATED_AT) {
+  orders(first: %d, after: $cursor, query: $filter, sortKey: UPDATED_AT) {
     edges {
       cursor
-      node {
-        id
-        name
-        createdAt
-        updatedAt
-        processedAt
-        tags
-        displayFinancialStatus
-        displayFulfillmentStatus
-        currentShippingPriceSet { shopMoney { amount currencyCode } }
-        currentTotalTaxSet { shopMoney { amount currencyCode } }
-        currentTotalPriceSet { shopMoney { amount currencyCode } }
-        totalRefundedSet { shopMoney { amount currencyCode } }
-        totalRefundedShippingSet { shopMoney { amount currencyCode } }
-        cartDiscountAmountSet { shopMoney { amount currencyCode } }
-        lineItems(first: 50) {
-          edges {
-            node {
-              id
-              title
-              quantity
-              originalTotalSet { shopMoney { amount currencyCode } }
-              discountedTotalSet { shopMoney { amount currencyCode } }
-            }
-          }
-        }
+      node {`+orderFields+`
       }
     }
     pageInfo { hasNextPage endCursor }
   }
-}`
+}`, OrdersPageSize, LinesPageSize)
 
 type ordersQueryData struct {
 	Orders struct {
@@ -118,43 +156,30 @@ type ordersQueryData struct {
 // notification and re-fetches current state here, through the one
 // normalization path (normalize.FromShopifyOrder) that's actually verified
 // against Shopify's GraphQL schema.
-const orderQuery = `
+var orderQuery = fmt.Sprintf(`
 query GetOrder($id: ID!) {
+  order(id: $id) {`+orderFields+`
+  }
+}`, LinesPageSize)
+
+// orderLinesQuery fetches the next page of one order's lines.
+var orderLinesQuery = fmt.Sprintf(`
+query OrderLines($id: ID!, $cursor: String) {
   order(id: $id) {
-    id
-    name
-    createdAt
-    updatedAt
-    processedAt
-    tags
-    displayFinancialStatus
-    displayFulfillmentStatus
-    currentShippingPriceSet { shopMoney { amount currencyCode } }
-    currentTotalTaxSet { shopMoney { amount currencyCode } }
-    currentTotalPriceSet { shopMoney { amount currencyCode } }
-    totalRefundedSet { shopMoney { amount currencyCode } }
-    totalRefundedShippingSet { shopMoney { amount currencyCode } }
-    cartDiscountAmountSet { shopMoney { amount currencyCode } }
-    lineItems(first: 50) {
-      edges {
-        node {
-          id
-          title
-          quantity
-          originalTotalSet { shopMoney { amount currencyCode } }
-          discountedTotalSet { shopMoney { amount currencyCode } }
-        }
-      }
+    lineItems(first: %d, after: $cursor) {
+      edges { node {`+lineFields+`
+      } }
+      pageInfo { hasNextPage endCursor }
     }
   }
-}`
+}`, LinesPageSize)
 
 type orderQueryData struct {
 	Order *Order `json:"order"`
 }
 
 // OrderByID fetches one order's current state by its GID
-// (gid://shopify/Order/123).
+// (gid://shopify/Order/123), with all of its lines.
 func (c *Client) OrderByID(ctx context.Context, gid string) (Order, error) {
 	var data orderQueryData
 	if err := c.do(ctx, orderQuery, map[string]any{"id": gid}, &data); err != nil {
@@ -163,7 +188,28 @@ func (c *Client) OrderByID(ctx context.Context, gid string) (Order, error) {
 	if data.Order == nil {
 		return Order{}, fmt.Errorf("shopify: order %s not found", gid)
 	}
-	return *data.Order, nil
+	o := *data.Order
+	if err := c.completeLines(ctx, &o); err != nil {
+		return Order{}, err
+	}
+	return o, nil
+}
+
+// completeLines fetches the rest of an order's lines when the first page
+// did not hold them all, so no line is silently dropped.
+func (c *Client) completeLines(ctx context.Context, o *Order) error {
+	for o.LineItems.PageInfo.HasNextPage {
+		var data orderQueryData
+		if err := c.do(ctx, orderLinesQuery, map[string]any{"id": o.ID, "cursor": o.LineItems.PageInfo.EndCursor}, &data); err != nil {
+			return fmt.Errorf("shopify: lines of order %s: %w", o.ID, err)
+		}
+		if data.Order == nil {
+			return fmt.Errorf("shopify: order %s not found while fetching its lines", o.ID)
+		}
+		o.LineItems.Edges = append(o.LineItems.Edges, data.Order.LineItems.Edges...)
+		o.LineItems.PageInfo = data.Order.LineItems.PageInfo
+	}
+	return nil
 }
 
 // OrdersUpdatedSince fetches every order updated at or after `since`,
@@ -184,13 +230,17 @@ func (c *Client) OrdersUpdatedSince(ctx context.Context, since time.Time) ([]Ord
 			return nil, err
 		}
 		for _, edge := range data.Orders.Edges {
-			all = append(all, edge.Node)
+			o := edge.Node
+			if err := c.completeLines(ctx, &o); err != nil {
+				return nil, err
+			}
+			all = append(all, o)
 		}
 		if !data.Orders.PageInfo.HasNextPage {
 			break
 		}
-		c := data.Orders.PageInfo.EndCursor
-		cursor = &c
+		next := data.Orders.PageInfo.EndCursor
+		cursor = &next
 	}
 	return all, nil
 }

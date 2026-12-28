@@ -22,7 +22,7 @@ type OrderFetcher interface {
 
 // OrderStore persists a normalized order.
 type OrderStore interface {
-	UpsertOrder(ctx context.Context, tenantID string, attrs event.OrderAttributes, sourceEventID string) error
+	UpsertOrder(ctx context.Context, tenantID string, attrs event.OrderAttributes, detail Detail, sourceEventID string) error
 }
 
 // Publisher publishes a value to a topic, keyed by tenant.
@@ -68,7 +68,12 @@ func (c *Consumer) HandleRawEnvelope(ctx context.Context, env event.RawEnvelope)
 		return fmt.Errorf("normalize: derive attributes for order %s: %w", ref.AdminGraphQLAPIID, err)
 	}
 
-	if err := c.Store.UpsertOrder(ctx, env.TenantID, attrs, env.EventID); err != nil {
+	detail, err := LineDetail(order)
+	if err != nil {
+		return fmt.Errorf("normalize: derive lines for order %s: %w", ref.AdminGraphQLAPIID, err)
+	}
+
+	if err := c.Store.UpsertOrder(ctx, env.TenantID, attrs, detail, env.EventID); err != nil {
 		return fmt.Errorf("normalize: persist order %s: %w", ref.AdminGraphQLAPIID, err)
 	}
 
