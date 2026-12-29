@@ -31,7 +31,7 @@ func freePort(t *testing.T) uint32 {
 func migrated(t *testing.T) (*pgxpool.Pool, []db.Migration) {
 	t.Helper()
 	port := freePort(t)
-	pg := embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().Port(port).
+	pg := embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().Version(embeddedpostgres.V16).Port(port).
 		RuntimePath(t.TempDir()).DataPath(t.TempDir()).Logger(nil))
 	if err := pg.Start(); err != nil {
 		t.Fatalf("start postgres: %v", err)
@@ -47,8 +47,12 @@ func migrated(t *testing.T) (*pgxpool.Pool, []db.Migration) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Migrate(ctx, pool, ms); err != nil {
+	if err := db.MigrateTable(ctx, pool, ms, migrations.Table); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	var shared int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_name='schema_migrations'`).Scan(&shared); err != nil || shared != 0 {
+		t.Fatalf("migrations recorded in the shared schema_migrations table (%d, %v)", shared, err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants (id, name, timezone) VALUES ('devmoto', 'DevMoto', 'America/New_York')`); err != nil {
 		t.Fatal(err)
@@ -143,7 +147,7 @@ func TestUpsertOrder_StoresLinesAndAttributionAndReplacesThemOnUpdate(t *testing
 		t.Errorf("a failed upsert changed the lines: %d, %v", n, err)
 	}
 
-	if err := db.Rollback(ctx, pool, ms, 1); err != nil {
+	if err := db.RollbackTable(ctx, pool, ms, 1, migrations.Table); err != nil {
 		t.Fatalf("roll back 0007: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='attribution_channel'`).Scan(&n); err != nil || n != 0 {
