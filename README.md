@@ -44,8 +44,9 @@ Every order upsert writes, in one transaction:
 
   Consumers such as shop_product_portfolio read these tables for per-item sales.
 
-Shopify only exposes this data to apps granted `read_orders` and protected customer
-data access. Without `read_all_orders`, history is limited to the last 60 days.
+Shopify only exposes this data to apps granted `read_orders`, `read_products` (the
+variant and product IDs on lines) and Level 1 protected customer data access. Without
+`read_all_orders`, history is limited to the last 60 days.
 
 **Query cost:** order pages are `OrdersPageSize` orders with `LinesPageSize` lines
 each, which keeps every query under Shopify's 1,000-point cost limit. Longer orders
@@ -53,14 +54,21 @@ are completed with follow-up queries.
 
 ## Shopify credentials
 
-The ingestor uses its own Shopify app with `read_orders` only, plus protected customer
-data access. Its client ID and secret are in Secrets Manager at
+The ingestor uses its own Shopify app (DevMoto-Ingestor for `devmoto`) with
+`read_orders` and `read_products` only, plus Level 1 protected customer data access (no
+name, email, phone or address fields) and Read all orders. Its client ID and secret are in Secrets Manager at
 `commerce-intel/shopify/<tenant>/ingestor` as `{"client_id": "...", "client_secret": "..."}`,
 set out of band and never committed or passed through Terraform.
 - **Admin API tokens.** Both binaries exchange the credentials for a short-lived token
   with Shopify's client credentials grant, at start-up so bad credentials fail the pod
   at once. The token is refreshed ten minutes before it expires, and once on a 401.
-- **Scopes.** A token without `read_orders`, or with any `write_` scope, is refused.
+- **Scopes.** A token without `read_orders` and `read_products`, or with any `write_`
+  scope, is refused, and the granted scopes are logged at start-up
+  (`Shopify app scopes granted`).
+- **Setting up the app** (learned on the first deployment, 2026-12-29): install it on the
+  store; request Level 1 protected customer data access (without it Shopify answers "not
+  approved to access the Order object"); after releasing a version with new scopes,
+  approve them in the store ("Update data access"), or the token keeps the old scopes.
 - **Webhooks.** Shopify signs the app's webhooks with its client secret, so the same
   secret verifies them.
 

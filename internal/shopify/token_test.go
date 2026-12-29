@@ -32,7 +32,7 @@ func tokenServer(t *testing.T, scope string, expiresIn int, exchanges *int32) *h
 // before it expires and re-exchanged after Invalidate.
 func TestClientCredentials_ExchangesCachesAndRefreshes(t *testing.T) {
 	var n int32
-	srv := tokenServer(t, "read_orders", 3600, &n)
+	srv := tokenServer(t, "read_orders,read_products", 3600, &n)
 	defer srv.Close()
 	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	cc := newClientCredentialsAt(srv.Client(), srv.URL, "id", "shh")
@@ -43,6 +43,9 @@ func TestClientCredentials_ExchangesCachesAndRefreshes(t *testing.T) {
 		t.Fatalf("first token %q, %v", tok, err)
 	}
 	now = now.Add(49 * time.Minute)
+	if cc.Scopes() != "read_orders,read_products" {
+		t.Errorf("granted scopes not kept: %q", cc.Scopes())
+	}
 	if tok, _ = cc.Token(t.Context()); tok != "tok1" || n != 1 {
 		t.Errorf("token not reused before expiry: %q after %d exchanges", tok, n)
 	}
@@ -57,12 +60,13 @@ func TestClientCredentials_ExchangesCachesAndRefreshes(t *testing.T) {
 }
 
 // TestClientCredentials_RefusesWrongScopesAndBadCredentials: a token
-// without read_orders, or with any write scope, is refused; a rejected
+// without read_orders or read_products, or with any write scope, is refused; a rejected
 // exchange reports Shopify's error without echoing the secret.
 func TestClientCredentials_RefusesWrongScopesAndBadCredentials(t *testing.T) {
 	for scope, want := range map[string]string{
-		"read_products":            "missing scopes [read_orders]",
-		"read_orders,write_orders": "write scopes [write_orders]",
+		"read_products":                          "missing scopes [read_orders]",
+		"read_orders":                            "missing scopes [read_products]",
+		"read_orders,read_products,write_orders": "write scopes [write_orders]",
 	} {
 		var n int32
 		srv := tokenServer(t, scope, 3600, &n)
@@ -73,7 +77,7 @@ func TestClientCredentials_RefusesWrongScopesAndBadCredentials(t *testing.T) {
 		}
 	}
 	var n int32
-	srv := tokenServer(t, "read_orders", 3600, &n)
+	srv := tokenServer(t, "read_orders,read_products", 3600, &n)
 	defer srv.Close()
 	_, err := newClientCredentialsAt(srv.Client(), srv.URL, "id", "wrong-secret").Token(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "HTTP 401: invalid_client") || strings.Contains(err.Error(), "wrong-secret") {

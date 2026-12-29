@@ -14,7 +14,7 @@ import (
 
 // ShopifyCredentials is the JSON shape stored at
 // commerce-intel/shopify/<tenant>/ingestor: the client ID and secret of the
-// ingestor's own Shopify app (read_orders only, plus protected customer
+// ingestor's own Shopify app (read_orders and read_products, plus protected customer
 // data access), set out of band. The client secret is also the key Shopify
 // signs the app's webhooks with.
 type ShopifyCredentials struct {
