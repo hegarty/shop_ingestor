@@ -102,12 +102,23 @@ func main() {
 	}
 	defer producer.Close()
 
-	accessToken, err := secretsResolver.AdminAPIToken(ctx, tenantID)
+	creds, err := secretsResolver.ShopifyCredentials(ctx, tenantID)
 	if err != nil {
-		logger.Error("failed to load Shopify access token", slog.Any("error", err))
+		logger.Error("failed to load Shopify app credentials", slog.Any("error", err))
 		os.Exit(1)
 	}
-	shopifyClient := shopify.NewClient(nil, shopDomain, accessToken)
+	tokens, err := shopify.NewClientCredentials(nil, shopDomain, creds.ClientID, creds.ClientSecret)
+	if err != nil {
+		logger.Error("invalid Shopify configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
+	// Exchange once at start-up, so missing scopes or bad credentials fail
+	// the pod immediately instead of on the first order.
+	if _, err := tokens.Token(ctx); err != nil {
+		logger.Error("Shopify token exchange failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+	shopifyClient := shopify.NewClient(nil, shopDomain, tokens)
 
 	handler := &webhook.Handler{
 		Stores:      store.NewStoreResolver(pool),

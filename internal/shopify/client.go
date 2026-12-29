@@ -24,26 +24,26 @@ const AdminAPIVersion = "2026-10"
 // shop_docs/docs/architecture.md's "webhooks = low latency, Shopify API =
 // authoritative reconciliation" split.
 type Client struct {
-	httpClient  *http.Client
-	baseURL     string // https://<shop>.myshopify.com/admin/api/<version>/graphql.json — overridable for tests
-	accessToken string
+	httpClient *http.Client
+	baseURL    string // https://<shop>.myshopify.com/admin/api/<version>/graphql.json — overridable for tests
+	tokens     TokenSource
 }
 
-func NewClient(httpClient *http.Client, shopDomain, accessToken string) *Client {
+func NewClient(httpClient *http.Client, shopDomain string, tokens TokenSource) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &Client{
-		httpClient:  httpClient,
-		baseURL:     fmt.Sprintf("https://%s/admin/api/%s/graphql.json", shopDomain, AdminAPIVersion),
-		accessToken: accessToken,
+		httpClient: httpClient,
+		baseURL:    fmt.Sprintf("https://%s/admin/api/%s/graphql.json", shopDomain, AdminAPIVersion),
+		tokens:     tokens,
 	}
 }
 
 // newClientWithBaseURL is used by tests to point at an httptest.Server
 // instead of a real Shopify domain.
 func newClientWithBaseURL(httpClient *http.Client, baseURL, accessToken string) *Client {
-	return &Client{httpClient: httpClient, baseURL: baseURL, accessToken: accessToken}
+	return &Client{httpClient: httpClient, baseURL: baseURL, tokens: StaticToken(accessToken)}
 }
 
 type graphQLRequest struct {
@@ -251,27 +251,51 @@ func (c *Client) do(ctx context.Context, query string, variables map[string]any,
 		return fmt.Errorf("shopify: marshal request: %w", err)
 	}
 
+	// One retry with a fresh token if Shopify says the token is no longer
+	// valid (revoked or expired early).
+	var status int
+	var body []byte
+	for attempt := 0; attempt < 2; attempt++ {
+		if status, body, err = c.post(ctx, reqBody); err != nil {
+			return err
+		}
+		if status != http.StatusUnauthorized {
+			break
+		}
+		c.tokens.Invalidate()
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("shopify: unexpected status %d: %s", status, truncate(body, 500))
+	}
+	return decode(body, out)
+}
+
+func (c *Client) post(ctx context.Context, reqBody []byte) (int, []byte, error) {
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL, bytes.NewReader(reqBody))
 	if err != nil {
-		return fmt.Errorf("shopify: build request: %w", err)
+		return 0, nil, fmt.Errorf("shopify: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Shopify-Access-Token", c.accessToken)
+	req.Header.Set("X-Shopify-Access-Token", token)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("shopify: request failed: %w", err)
+		return 0, nil, fmt.Errorf("shopify: request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("shopify: read response: %w", err)
+		return 0, nil, fmt.Errorf("shopify: read response: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("shopify: unexpected status %d: %s", resp.StatusCode, truncate(body, 500))
-	}
+	return resp.StatusCode, body, nil
+}
 
+func decode(body []byte, out any) error {
 	var gqlResp graphQLResponse
 	if err := json.Unmarshal(body, &gqlResp); err != nil {
 		return fmt.Errorf("shopify: decode response: %w", err)

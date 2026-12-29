@@ -64,12 +64,23 @@ func main() {
 		logger.Error("aws config load failed", slog.Any("error", err))
 		os.Exit(1)
 	}
-	accessToken, err := secrets.NewResolver(secretsmanager.NewFromConfig(awsCfg)).AdminAPIToken(ctx, tenantID)
+	creds, err := secrets.NewResolver(secretsmanager.NewFromConfig(awsCfg)).ShopifyCredentials(ctx, tenantID)
 	if err != nil {
-		logger.Error("failed to load Shopify access token", slog.Any("error", err))
+		logger.Error("failed to load Shopify app credentials", slog.Any("error", err))
 		os.Exit(1)
 	}
-	shopifyClient := shopify.NewClient(nil, shopDomain, accessToken)
+	tokens, err := shopify.NewClientCredentials(nil, shopDomain, creds.ClientID, creds.ClientSecret)
+	if err != nil {
+		logger.Error("invalid Shopify configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
+	// Exchange once at start-up, so missing scopes or bad credentials fail
+	// the pod immediately instead of on the first order.
+	if _, err := tokens.Token(ctx); err != nil {
+		logger.Error("Shopify token exchange failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+	shopifyClient := shopify.NewClient(nil, shopDomain, tokens)
 
 	producer, err := redpanda.NewProducer([]string{redpandaBrokers})
 	if err != nil {

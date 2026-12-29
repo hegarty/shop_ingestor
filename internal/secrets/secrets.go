@@ -13,11 +13,18 @@ import (
 )
 
 // ShopifyCredentials is the JSON shape stored at
-// commerce-intel/shopify/<tenant> (see eks-prod's secrets/ Terragrunt
-// units).
+// commerce-intel/shopify/<tenant>/ingestor: the client ID and secret of the
+// ingestor's own Shopify app (read_orders only, plus protected customer
+// data access), set out of band. The client secret is also the key Shopify
+// signs the app's webhooks with.
 type ShopifyCredentials struct {
-	AdminAPIToken        string `json:"admin_api_token"`
-	WebhookSigningSecret string `json:"webhook_signing_secret"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// SecretID is where a tenant's ingestor app credentials are stored.
+func SecretID(tenantID string) string {
+	return fmt.Sprintf("commerce-intel/shopify/%s/ingestor", tenantID)
 }
 
 // Resolver fetches per-tenant Shopify credentials from Secrets Manager.
@@ -29,37 +36,37 @@ func NewResolver(client *secretsmanager.Client) *Resolver {
 	return &Resolver{client: client}
 }
 
-func (r *Resolver) shopifyCredentials(ctx context.Context, tenantID string) (ShopifyCredentials, error) {
-	secretID := fmt.Sprintf("commerce-intel/shopify/%s", tenantID)
+// ShopifyCredentials returns a tenant's app credentials. Both fields must
+// be set.
+func (r *Resolver) ShopifyCredentials(ctx context.Context, tenantID string) (ShopifyCredentials, error) {
+	secretID := SecretID(tenantID)
 	out, err := r.client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{
 		SecretId: aws.String(secretID),
 	})
 	if err != nil {
 		return ShopifyCredentials{}, fmt.Errorf("secrets: get %s: %w", secretID, err)
 	}
+	return decodeCredentials(secretID, aws.ToString(out.SecretString))
+}
 
+func decodeCredentials(secretID, raw string) (ShopifyCredentials, error) {
 	var creds ShopifyCredentials
-	if err := json.Unmarshal([]byte(aws.ToString(out.SecretString)), &creds); err != nil {
-		return ShopifyCredentials{}, fmt.Errorf("secrets: decode %s: %w", secretID, err)
+	if err := json.Unmarshal([]byte(raw), &creds); err != nil {
+		// Never include the payload: it is a secret.
+		return ShopifyCredentials{}, fmt.Errorf("secrets: %s is not valid JSON", secretID)
+	}
+	if creds.ClientID == "" || creds.ClientSecret == "" {
+		return ShopifyCredentials{}, fmt.Errorf("secrets: %s needs both client_id and client_secret", secretID)
 	}
 	return creds, nil
 }
 
-// WebhookSecret implements webhook.SecretResolver.
+// WebhookSecret implements webhook.SecretResolver: Shopify signs an app's
+// webhooks with the app's client secret.
 func (r *Resolver) WebhookSecret(ctx context.Context, tenantID string) (string, error) {
-	creds, err := r.shopifyCredentials(ctx, tenantID)
+	creds, err := r.ShopifyCredentials(ctx, tenantID)
 	if err != nil {
 		return "", err
 	}
-	return creds.WebhookSigningSecret, nil
-}
-
-// AdminAPIToken returns a tenant's Shopify Admin API token, for the
-// reconciliation client.
-func (r *Resolver) AdminAPIToken(ctx context.Context, tenantID string) (string, error) {
-	creds, err := r.shopifyCredentials(ctx, tenantID)
-	if err != nil {
-		return "", err
-	}
-	return creds.AdminAPIToken, nil
+	return creds.ClientSecret, nil
 }
