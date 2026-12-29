@@ -148,8 +148,12 @@ func TestUpsertOrder_StoresLinesAndAttributionAndReplacesThemOnUpdate(t *testing
 		t.Errorf("a failed upsert changed the lines: %d, %v", n, err)
 	}
 
-	if err := db.RollbackTable(ctx, pool, ms, 1, migrations.Table); err != nil {
-		t.Fatalf("roll back 0007: %v", err)
+	// 0008 then 0007 roll back cleanly.
+	if err := db.RollbackTable(ctx, pool, ms, 2, migrations.Table); err != nil {
+		t.Fatalf("roll back 0008 and 0007: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name='shopify_stores' AND column_name='backfilled_at'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("0008 down left backfilled_at: %d, %v", n, err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='attribution_channel'`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("0007 down left attribution_channel: %d, %v", n, err)
@@ -170,6 +174,18 @@ func TestRegisterTenant_CreatesOnceAndNeverRepointsAShop(t *testing.T) {
 	}
 	if got, err := NewStoreResolver(pool).ResolveTenant(ctx, "acme.myshopify.com"); err != nil || got != "acme" {
 		t.Fatalf("%q, %v", got, err)
+	}
+	if done, err := Backfilled(ctx, pool, "acme.myshopify.com"); err != nil || done {
+		t.Errorf("a new shop is not backfilled: %v %v", done, err)
+	}
+	if err := MarkBackfilled(ctx, pool, "acme.myshopify.com", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := Backfilled(ctx, pool, "acme.myshopify.com"); err != nil || !done {
+		t.Errorf("marked shop should be backfilled: %v %v", done, err)
+	}
+	if err := MarkBackfilled(ctx, pool, "nobody.myshopify.com", time.Now()); err == nil {
+		t.Error("marking an unregistered shop should fail")
 	}
 	// "devmoto" already exists (seeded by migrated) with another name: kept.
 	if err := RegisterTenant(ctx, pool, Tenant{ID: "devmoto", Timezone: "UTC", ShopDomain: "zz.myshopify.com"}); err != nil {

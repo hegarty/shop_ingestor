@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -51,4 +52,26 @@ func RegisterTenant(ctx context.Context, pool *pgxpool.Pool, t Tenant) error {
 		return fmt.Errorf("store: shop %s is registered to tenant %q, not %q", t.ShopDomain, owner, t.ID)
 	}
 	return tx.Commit(ctx)
+}
+
+// Backfilled reports whether a full-history run has completed for the shop
+// with no failed order. Until then each reconciler run backfills.
+func Backfilled(ctx context.Context, pool *pgxpool.Pool, shopDomain string) (bool, error) {
+	var at *time.Time
+	if err := pool.QueryRow(ctx, `SELECT backfilled_at FROM shopify_stores WHERE shop_domain = $1`, shopDomain).Scan(&at); err != nil {
+		return false, fmt.Errorf("store: backfill state for %s: %w", shopDomain, err)
+	}
+	return at != nil, nil
+}
+
+// MarkBackfilled records that a full-history run completed cleanly.
+func MarkBackfilled(ctx context.Context, pool *pgxpool.Pool, shopDomain string, at time.Time) error {
+	tag, err := pool.Exec(ctx, `UPDATE shopify_stores SET backfilled_at = $2 WHERE shop_domain = $1`, shopDomain, at)
+	if err != nil {
+		return fmt.Errorf("store: mark %s backfilled: %w", shopDomain, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: mark %s backfilled: shop not registered", shopDomain)
+	}
+	return nil
 }

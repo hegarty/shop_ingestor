@@ -85,7 +85,7 @@ for the full list. Service-specific:
 | `TENANT_ID`, `SHOPIFY_SHOP_DOMAIN` | ingestor, reconciler | The single tenant (ADR-0007). The app's credentials are read from `commerce-intel/shopify/<TENANT_ID>/ingestor`. |
 | `TENANT_TIMEZONE`, `TENANT_NAME` | ingestor, reconciler | The tenant and its shop are registered at start-up if absent (orders reference `tenants`); existing rows are never changed. `TENANT_NAME` defaults to the ID. |
 | `RAW_ARCHIVE_BUCKET`, `REDPANDA_BROKERS` | ingestor | The reconciler uses neither. |
-| `RECONCILE_LOOKBACK_HOURS` | reconciler | Default 24 (plus a 15-minute overlap). A backfill is a run with a long lookback. |
+| `RECONCILE_LOOKBACK_HOURS` | reconciler | Default 24 (plus a 15-minute overlap). Until a full-history run has completed with no failed order (`shopify_stores.backfilled_at`), each run fetches the whole history instead: the backfill. `read_all_orders` decides how far back Shopify returns. |
 
 Shopify throttling (a `THROTTLED` error or HTTP 429) is waited out, from 2 s doubling to
 30 s, up to six times per query, so a backfill does not fail on the cost limit.

@@ -29,6 +29,9 @@ import (
 // exact last-success timestamp. See shop_docs/docs/architecture.md.
 const overlapWindow = 15 * time.Minute
 
+// backfillFrom predates any Shopify order.
+var backfillFrom = time.Date(2006, 1, 1, 0, 0, 0, 0, time.UTC)
+
 func main() {
 	logger := logging.New("shop-reconciler", slog.LevelInfo)
 	slog.SetDefault(logger)
@@ -89,6 +92,21 @@ func main() {
 	orderStore := store.NewOrderStore(pool)
 
 	since := time.Now().Add(-time.Duration(lookbackHours)*time.Hour - overlapWindow)
+	// Backfill (shop_docs ADR-0021): until a full-history run has completed
+	// for the shop with no failed order, every run fetches the whole history
+	// (back to backfillFrom; how far Shopify returns depends on the app's
+	// read_all_orders grant). It happens on the scheduled runs, with no
+	// one-off Job to remove, and a partly failed backfill is retried whole.
+	backfilled, err := store.Backfilled(ctx, pool, shopDomain)
+	if err != nil {
+		logger.Error("reading backfill state failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+	if !backfilled {
+		since = backfillFrom
+		logger.Info("backfilling the store's whole history")
+	}
+	started := time.Now()
 	logger.Info("reconciliation starting", slog.Time("since", since))
 
 	orders, err := shopifyClient.OrdersUpdatedSince(ctx, since)
@@ -126,5 +144,12 @@ func main() {
 	)
 	if failed > 0 {
 		os.Exit(1)
+	}
+	if !backfilled {
+		if err := store.MarkBackfilled(ctx, pool, shopDomain, started); err != nil {
+			logger.Error("recording the backfill failed", slog.Any("error", err))
+			os.Exit(1)
+		}
+		logger.Info("backfill complete", slog.Int("orders", succeeded))
 	}
 }
