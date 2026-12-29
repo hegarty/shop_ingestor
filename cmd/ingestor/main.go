@@ -122,6 +122,7 @@ func main() {
 		logger.Error("Shopify token exchange failed", slog.Any("error", err))
 		os.Exit(1)
 	}
+	logger.Info("Shopify app scopes granted", slog.String("scopes", tokens.Scopes()))
 	shopifyClient := shopify.NewClient(nil, shopDomain, tokens)
 
 	handler := &webhook.Handler{

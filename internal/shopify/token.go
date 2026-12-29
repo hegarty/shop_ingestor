@@ -16,8 +16,10 @@ import (
 
 // RequiredScopes are the scopes the ingestor's Shopify app must hold. A
 // token without them, or with any write_ scope, is refused: the ingestor
-// only ever reads Shopify.
-var RequiredScopes = []string{"read_orders"}
+// only ever reads Shopify. read_products is needed for the variant and
+// product IDs on order lines; without it every order query was refused,
+// which the first deployment only found on the first query (2026-12-29).
+var RequiredScopes = []string{"read_orders", "read_products"}
 
 // TokenSource supplies an Admin API access token.
 type TokenSource interface {
@@ -47,6 +49,7 @@ type ClientCredentials struct {
 	mu      sync.Mutex
 	token   string
 	expires time.Time
+	scopes  string // as granted with the current token
 }
 
 // NewClientCredentials builds a token source for a shop.
@@ -75,12 +78,21 @@ func (c *ClientCredentials) Token(ctx context.Context) (string, error) {
 	if c.token != "" && c.now().Add(refreshBefore).Before(c.expires) {
 		return c.token, nil
 	}
-	tok, ttl, err := c.exchange(ctx)
+	tok, ttl, scopes, err := c.exchange(ctx)
 	if err != nil {
 		return "", err
 	}
-	c.token, c.expires = tok, c.now().Add(ttl)
+	c.token, c.expires, c.scopes = tok, c.now().Add(ttl), scopes
 	return tok, nil
+}
+
+// Scopes returns the scopes granted with the most recent token, for the
+// start-up log: what the store actually approved, not what the app asks
+// for.
+func (c *ClientCredentials) Scopes() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.scopes
 }
 
 // Invalidate drops the cached token.
@@ -90,14 +102,14 @@ func (c *ClientCredentials) Invalidate() {
 	c.mu.Unlock()
 }
 
-func (c *ClientCredentials) exchange(ctx context.Context) (string, time.Duration, error) {
+func (c *ClientCredentials) exchange(ctx context.Context) (string, time.Duration, string, error) {
 	if c.ClientID == "" || c.ClientSecret == "" {
-		return "", 0, errors.New("shopify: empty client ID or secret")
+		return "", 0, "", errors.New("shopify: empty client ID or secret")
 	}
 	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.ClientID}, "client_secret": {c.ClientSecret}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, fmt.Errorf("shopify: build token request: %w", err)
+		return "", 0, "", fmt.Errorf("shopify: build token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -107,12 +119,12 @@ func (c *ClientCredentials) exchange(ctx context.Context) (string, time.Duration
 		if errors.As(err, &ue) {
 			err = ue.Err // the URL carries no secret, but keep errors short
 		}
-		return "", 0, fmt.Errorf("shopify: token exchange request failed: %w", err)
+		return "", 0, "", fmt.Errorf("shopify: token exchange request failed: %w", err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		return "", 0, fmt.Errorf("shopify: read token response: %w", err)
+		return "", 0, "", fmt.Errorf("shopify: read token response: %w", err)
 	}
 	var body struct {
 		AccessToken string `json:"access_token"`
@@ -126,16 +138,16 @@ func (c *ClientCredentials) exchange(ctx context.Context) (string, time.Duration
 		if body.Error != "" {
 			msg += ": " + body.Error
 		}
-		return "", 0, errors.New(msg)
+		return "", 0, "", errors.New(msg)
 	}
 	if err := CheckScopes(body.Scope); err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	ttl := time.Duration(body.ExpiresIn) * time.Second
 	if ttl <= 0 {
 		ttl = time.Hour // unknown lifetime: re-exchange hourly rather than trust it forever
 	}
-	return body.AccessToken, ttl, nil
+	return body.AccessToken, ttl, body.Scope, nil
 }
 
 // CheckScopes verifies a granted scope list: every required scope is
