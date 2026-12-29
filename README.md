@@ -51,6 +51,19 @@ data access. Without `read_all_orders`, history is limited to the last 60 days.
 each, which keeps every query under Shopify's 1,000-point cost limit. Longer orders
 are completed with follow-up queries.
 
+## Shopify credentials
+
+The ingestor uses its own Shopify app with `read_orders` only, plus protected customer
+data access. Its client ID and secret are in Secrets Manager at
+`commerce-intel/shopify/<tenant>/ingestor` as `{"client_id": "...", "client_secret": "..."}`,
+set out of band and never committed or passed through Terraform.
+- **Admin API tokens.** Both binaries exchange the credentials for a short-lived token
+  with Shopify's client credentials grant, at start-up so bad credentials fail the pod
+  at once. The token is refreshed ten minutes before it expires, and once on a 401.
+- **Scopes.** A token without `read_orders`, or with any `write_` scope, is refused.
+- **Webhooks.** Shopify signs the app's webhooks with its client secret, so the same
+  secret verifies them.
+
 ## Why webhooks re-fetch via GraphQL instead of parsing the webhook body
 
 Shopify webhook payloads are REST-shaped; the reconciliation path (and this repo's
