@@ -47,9 +47,9 @@ func main() {
 
 	switch *direction {
 	case "up":
-		err = db.Migrate(ctx, pool, loaded)
+		err = db.MigrateTable(ctx, pool, loaded, migrations.Table)
 	case "down":
-		err = db.Rollback(ctx, pool, loaded, *steps)
+		err = db.RollbackTable(ctx, pool, loaded, *steps, migrations.Table)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown direction %q\n", *direction)
 		os.Exit(1)
