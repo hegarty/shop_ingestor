@@ -27,6 +27,7 @@ type Client struct {
 	httpClient *http.Client
 	baseURL    string // https://<shop>.myshopify.com/admin/api/<version>/graphql.json — overridable for tests
 	tokens     TokenSource
+	sleep      func(context.Context, time.Duration) error // waits out throttling; replaced in tests
 }
 
 func NewClient(httpClient *http.Client, shopDomain string, tokens TokenSource) *Client {
@@ -37,13 +38,14 @@ func NewClient(httpClient *http.Client, shopDomain string, tokens TokenSource) *
 		httpClient: httpClient,
 		baseURL:    fmt.Sprintf("https://%s/admin/api/%s/graphql.json", shopDomain, AdminAPIVersion),
 		tokens:     tokens,
+		sleep:      sleepCtx,
 	}
 }
 
 // newClientWithBaseURL is used by tests to point at an httptest.Server
 // instead of a real Shopify domain.
 func newClientWithBaseURL(httpClient *http.Client, baseURL, accessToken string) *Client {
-	return &Client{httpClient: httpClient, baseURL: baseURL, tokens: StaticToken(accessToken)}
+	return &Client{httpClient: httpClient, baseURL: baseURL, tokens: StaticToken(accessToken), sleep: sleepCtx}
 }
 
 type graphQLRequest struct {
@@ -54,8 +56,53 @@ type graphQLRequest struct {
 type graphQLResponse struct {
 	Data   json.RawMessage `json:"data"`
 	Errors []struct {
-		Message string `json:"message"`
+		Message    string `json:"message"`
+		Extensions struct {
+			Code string `json:"code"`
+		} `json:"extensions"`
 	} `json:"errors"`
+}
+
+// Throttling. Shopify answers a query its cost bucket can't cover yet with
+// a THROTTLED GraphQL error (or HTTP 429); the bucket refills at a fixed
+// rate, so waiting and retrying the same query succeeds. A backfill pages
+// through every order back to the store's start and reaches the limit;
+// without this, one throttled page failed the whole run.
+const maxThrottleRetries = 6
+
+// throttleBackoff is the wait before the nth retry: 2s doubling to 30s,
+// about 90 seconds in all.
+func throttleBackoff(n int) time.Duration {
+	d := 2 * time.Second << (n - 1)
+	if d > 30*time.Second || d <= 0 {
+		d = 30 * time.Second
+	}
+	return d
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// throttled reports whether a 200 response is Shopify's THROTTLED error.
+func throttled(body []byte) bool {
+	var r graphQLResponse
+	if json.Unmarshal(body, &r) != nil {
+		return false
+	}
+	for _, e := range r.Errors {
+		if e.Extensions.Code == "THROTTLED" {
+			return true
+		}
+	}
+	return false
 }
 
 // Query cost. Shopify rejects a query whose requested cost exceeds 1,000
@@ -252,22 +299,35 @@ func (c *Client) do(ctx context.Context, query string, variables map[string]any,
 	}
 
 	// One retry with a fresh token if Shopify says the token is no longer
-	// valid (revoked or expired early).
-	var status int
-	var body []byte
-	for attempt := 0; attempt < 2; attempt++ {
-		if status, body, err = c.post(ctx, reqBody); err != nil {
+	// valid (revoked or expired early); up to maxThrottleRetries waits when
+	// it is throttling.
+	refreshed, retries := false, 0
+	for {
+		status, body, err := c.post(ctx, reqBody)
+		if err != nil {
 			return err
 		}
-		if status != http.StatusUnauthorized {
-			break
+		if status == http.StatusUnauthorized && !refreshed {
+			refreshed = true
+			c.tokens.Invalidate()
+			continue
 		}
-		c.tokens.Invalidate()
+		if (status == http.StatusTooManyRequests || (status == http.StatusOK && throttled(body))) && retries < maxThrottleRetries {
+			retries++
+			sleep := c.sleep
+			if sleep == nil {
+				sleep = sleepCtx
+			}
+			if err := sleep(ctx, throttleBackoff(retries)); err != nil {
+				return fmt.Errorf("shopify: waiting out throttling: %w", err)
+			}
+			continue
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("shopify: unexpected status %d: %s", status, truncate(body, 500))
+		}
+		return decode(body, out)
 	}
-	if status != http.StatusOK {
-		return fmt.Errorf("shopify: unexpected status %d: %s", status, truncate(body, 500))
-	}
-	return decode(body, out)
 }
 
 func (c *Client) post(ctx context.Context, reqBody []byte) (int, []byte, error) {

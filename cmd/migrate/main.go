@@ -9,9 +9,13 @@ import (
 	"fmt"
 	"os"
 
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+
 	"github.com/hegarty/shop_platform/config"
 	"github.com/hegarty/shop_platform/db"
 
+	"github.com/hegarty/shop_ingestor/internal/dbconn"
 	"github.com/hegarty/shop_ingestor/migrations"
 )
 
@@ -21,18 +25,24 @@ func main() {
 	flag.Parse()
 
 	l := config.NewLoader()
-	dbHost := l.String("DATABASE_HOST")
-	dbPort := l.IntDefault("DATABASE_PORT", 5432)
-	dbName := l.String("DATABASE_NAME")
-	dbUser := l.String("DATABASE_USER")
-	dbPassword := l.String("DATABASE_PASSWORD")
+	dbSettings := dbconn.Load(l)
+	awsRegion := l.StringDefault("AWS_REGION", "us-east-1")
 	if err := l.Err(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, db.Config{Host: dbHost, Port: dbPort, Database: dbName, User: dbUser}, dbPassword)
+	var sm dbconn.SecretGetter
+	if dbSettings.NeedsAWS() {
+		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(awsRegion))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "aws config:", err)
+			os.Exit(1)
+		}
+		sm = secretsmanager.NewFromConfig(awsCfg)
+	}
+	pool, err := dbSettings.Connect(ctx, sm)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect:", err)
 		os.Exit(1)

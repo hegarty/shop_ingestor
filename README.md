@@ -77,8 +77,18 @@ same GraphQL query reconciliation uses. See `internal/normalize/consumer.go`'s d
 ## Environment variables
 
 See [shop_docs/docs/local-development.md](https://github.com/hegarty/shop_docs/blob/main/docs/local-development.md)
-for the full list. Service-specific: `TENANT_ID`, `SHOPIFY_SHOP_DOMAIN`,
-`RAW_ARCHIVE_BUCKET`, `RECONCILE_LOOKBACK_HOURS` (reconciler only).
+for the full list. Service-specific:
+
+| Variable | Used by | Notes |
+|---|---|---|
+| `DATABASE_SECRET_ID` | all three | The RDS module's Secrets Manager secret (`commerce-intel/db-credentials` in eks-prod). When set, no `DATABASE_*` variable is needed and no password is ever in the environment. Unset locally: `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, `DATABASE_PASSWORD`. |
+| `TENANT_ID`, `SHOPIFY_SHOP_DOMAIN` | ingestor, reconciler | The single tenant (ADR-0007). The app's credentials are read from `commerce-intel/shopify/<TENANT_ID>/ingestor`. |
+| `TENANT_TIMEZONE`, `TENANT_NAME` | ingestor, reconciler | The tenant and its shop are registered at start-up if absent (orders reference `tenants`); existing rows are never changed. `TENANT_NAME` defaults to the ID. |
+| `RAW_ARCHIVE_BUCKET`, `REDPANDA_BROKERS` | ingestor | The reconciler uses neither. |
+| `RECONCILE_LOOKBACK_HOURS` | reconciler | Default 24 (plus a 15-minute overlap). A backfill is a run with a long lookback. |
+
+Shopify throttling (a `THROTTLED` error or HTTP 429) is waited out, from 2 s doubling to
+30 s, up to six times per query, so a backfill does not fail on the cost limit.
 
 ## Multi-tenancy status
 
@@ -95,3 +105,11 @@ make test
 make lint
 make migrate-up   # against a local/test database only
 ```
+
+## Release
+
+Every push to `main` that passes `build` and `docker` publishes
+`commerce-intel/shop-ingestor:v<date>-<sha12>` (linux/arm64, eks-prod is Graviton-only)
+from the `release` job, as GitHub OIDC role `github-shop-ingestor-ecr-push` (eks-prod
+`workloads/commerce-intel/github_push/shop_ingestor`). Deploying is a human PR to
+`eks-prod-gitops`; the job summary carries the snippet.
