@@ -19,13 +19,13 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/hegarty/shop_platform/config"
-	"github.com/hegarty/shop_platform/db"
 	"github.com/hegarty/shop_platform/event"
 	"github.com/hegarty/shop_platform/logging"
 	"github.com/hegarty/shop_platform/otelx"
 	"github.com/hegarty/shop_platform/redpanda"
 
 	"github.com/hegarty/shop_ingestor/internal/archive"
+	"github.com/hegarty/shop_ingestor/internal/dbconn"
 	"github.com/hegarty/shop_ingestor/internal/idempotency"
 	"github.com/hegarty/shop_ingestor/internal/normalize"
 	"github.com/hegarty/shop_ingestor/internal/secrets"
@@ -37,11 +37,7 @@ import (
 func main() {
 	l := config.NewLoader()
 	httpPort := l.StringDefault("HTTP_PORT", "8080")
-	dbHost := l.String("DATABASE_HOST")
-	dbPort := l.IntDefault("DATABASE_PORT", 5432)
-	dbName := l.String("DATABASE_NAME")
-	dbUser := l.String("DATABASE_USER")
-	dbPassword := l.String("DATABASE_PASSWORD")
+	dbSettings := dbconn.Load(l)
 	redpandaBrokers := l.String("REDPANDA_BROKERS")
 	rawArchiveBucket := l.String("RAW_ARCHIVE_BUCKET")
 	awsRegion := l.StringDefault("AWS_REGION", "us-east-1")
@@ -51,6 +47,8 @@ func main() {
 	// a per-message tenant -> {shop domain, access token} resolution instead
 	// of one Shopify client built once at startup.
 	tenantID := l.String("TENANT_ID")
+	tenantName := l.StringDefault("TENANT_NAME", "")
+	tenantTimezone := l.String("TENANT_TIMEZONE")
 	shopDomain := l.String("SHOPIFY_SHOP_DOMAIN")
 	if err := l.Err(); err != nil {
 		slog.Error("configuration error", slog.Any("error", err))
@@ -79,19 +77,25 @@ func main() {
 		}()
 	}
 
-	pool, err := db.Connect(ctx, db.Config{Host: dbHost, Port: dbPort, Database: dbName, User: dbUser}, dbPassword)
-	if err != nil {
-		logger.Error("db connect failed", slog.Any("error", err))
-		os.Exit(1)
-	}
-	defer pool.Close()
-
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(awsRegion))
 	if err != nil {
 		logger.Error("aws config load failed", slog.Any("error", err))
 		os.Exit(1)
 	}
-	secretsResolver := secrets.NewResolver(secretsmanager.NewFromConfig(awsCfg))
+	sm := secretsmanager.NewFromConfig(awsCfg)
+
+	pool, err := dbSettings.Connect(ctx, sm)
+	if err != nil {
+		logger.Error("db connect failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+	defer pool.Close()
+	if err := store.RegisterTenant(ctx, pool, store.Tenant{ID: tenantID, Name: tenantName, Timezone: tenantTimezone, ShopDomain: shopDomain}); err != nil {
+		logger.Error("tenant registration failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	secretsResolver := secrets.NewResolver(sm)
 	s3Client := s3.NewFromConfig(awsCfg)
 	archiver := archive.NewWriter(s3Client, rawArchiveBucket)
 
